@@ -3,8 +3,13 @@ Pipeline: BrainState → Memory → User Context → RAG → Prompt Builder → 
 """
 import re
 import time
+import logging
 from recruitment_ai.brains.base import Brain, BrainState, BrainResult
+
+logger = logging.getLogger(__name__)
+from recruitment_ai.config.settings import settings
 from recruitment_ai.llm import llm_service
+from recruitment_ai.services.llm.base import LLMGenerationResult
 from recruitment_ai.prompts import get_prompt, get_system_prompt
 from recruitment_ai.validators.response_validator import validate_response
 from recruitment_ai.validators.citation_validator import deduplicate_citations
@@ -52,21 +57,51 @@ class ChatbotBrain(Brain):
         # If caller supplied a systemPrompt, inject user profile and answer directly
         if system_override or not rag_chunks:
             user_profile = self._build_user_profile(state)
-            reply = await self._general_answer(query, history_list, system_override, user_profile)
+            gen_result, err = await self._general_answer(query, history_list, system_override, user_profile)
             return BrainResult(
-                response={"reply": reply, "sources": [], "intent": "ANSWERED"},
+                success=err is None,
+                error=err,
+                response={
+                    "reply": gen_result.text,
+                    "sources": [],
+                    "intent": "ANSWERED",
+                    "finish_reason": gen_result.finish_reason,
+                    "truncated": gen_result.truncated,
+                    **({"incomplete": True} if err else {}),
+                },
+                metadata={
+                    "finish_reason": gen_result.finish_reason,
+                    "truncated": gen_result.truncated,
+                    "provider": gen_result.provider,
+                    "model": gen_result.model,
+                    **({"fallback": True, "incomplete": True} if err else {}),
+                },
                 execution_time=time.perf_counter() - start,
             )
 
         user_profile = self._build_user_profile(state)
         conversation_history = self._build_conversation_history(state)
         context = self._build_context(rag_chunks)
-        reply = await self._generate_answer(query, context, conversation_history, user_profile)
+        gen_result, err = await self._generate_answer(query, context, conversation_history, user_profile)
         citations = self._build_citations(rag_chunks)
 
         result = BrainResult(
-            response={"reply": reply, "sources": citations, "intent": "ANSWERED"},
+            success=err is None,
+            error=err,
+            response={
+                "reply": gen_result.text,
+                "sources": citations,
+                "intent": "ANSWERED",
+                "finish_reason": gen_result.finish_reason,
+                "truncated": gen_result.truncated,
+                **({"incomplete": True} if err else {}),
+            },
             citations=citations,
+            metadata={
+                "finish_reason": gen_result.finish_reason,
+                "truncated": gen_result.truncated,
+                **({"fallback": True, "incomplete": True} if err else {}),
+            },
             execution_time=time.perf_counter() - start,
         )
         state.response = result.response
@@ -119,7 +154,23 @@ class ChatbotBrain(Brain):
             })
         return deduplicate_citations(citations)
 
-    async def _generate_answer(self, query: str, context: str, conversation: str, user_profile: str) -> str:
+    async def _call_chat_llm(self, prompt: str, system: str, temperature: float, fallback_msg: str) -> tuple[LLMGenerationResult, str | None]:
+        try:
+            gen_result = await llm_service.generate_with_metadata(
+                brain_name="chatbot",
+                prompt=prompt,
+                system=system,
+                temperature=temperature,
+                max_tokens=settings.CHAT_MAX_TOKENS,
+            )
+            if not gen_result.text or not gen_result.text.strip():
+                return LLMGenerationResult(text=fallback_msg, finish_reason=gen_result.finish_reason, truncated=True), "Empty response from AI provider"
+            return gen_result, None
+        except Exception as e:
+            logger.error("ChatbotBrain._call_chat_llm failed | error=%s", e, exc_info=True)
+            return LLMGenerationResult(text=fallback_msg, finish_reason="error", truncated=True), str(e)
+
+    async def _generate_answer(self, query: str, context: str, conversation: str, user_profile: str) -> tuple[LLMGenerationResult, str | None]:
         prompt = get_prompt("chatbot_prompt",
             query=query,
             context=context,
@@ -127,18 +178,14 @@ class ChatbotBrain(Brain):
             user_profile=user_profile,
         )
         system = get_system_prompt("chatbot")
-        try:
-            return await llm_service.generate(
-                brain_name="chatbot",
-                prompt=prompt,
-                system=system,
-                temperature=0.2,
-                max_tokens=400,
-            )
-        except Exception:
-            return "I'm having trouble processing your request right now. Please try again."
+        return await self._call_chat_llm(
+            prompt=prompt,
+            system=system,
+            temperature=0.2,
+            fallback_msg="I'm having trouble processing your request right now. Please try again.",
+        )
 
-    async def _general_answer(self, query: str, history: list, system_override: str | None = None, user_profile: str = "") -> str:
+    async def _general_answer(self, query: str, history: list, system_override: str | None = None, user_profile: str = "") -> tuple[LLMGenerationResult, str | None]:
         system = system_override or get_system_prompt("chatbot")
         if user_profile and system_override:
             system = system_override + f"\n\nCandidate Profile:\n{user_profile}"
@@ -150,16 +197,12 @@ class ChatbotBrain(Brain):
         prompt = query
         if history_text:
             prompt = f"Previous conversation:\n{history_text}\n\nUser: {query}"
-        try:
-            return await llm_service.generate(
-                brain_name="chatbot",
-                prompt=prompt,
-                system=system,
-                temperature=0.3,
-                max_tokens=400,
-            )
-        except Exception:
-            return "I'm having trouble connecting right now. Please try again in a moment."
+        return await self._call_chat_llm(
+            prompt=prompt,
+            system=system,
+            temperature=0.3,
+            fallback_msg="I'm having trouble connecting right now. Please try again in a moment.",
+        )
 
 
 chatbot_brain = ChatbotBrain()

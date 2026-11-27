@@ -9,8 +9,13 @@ from recruitment_ai.config.settings import settings
 
 
 def get_llm() -> BaseLLMProvider:
-    if settings.LLM_PROVIDER.lower() == "bedrock":
+    provider = (settings.LLM_PROVIDER or "").strip().lower()
+    if provider == "bedrock":
         from recruitment_ai.services.llm.bedrock_provider import BedrockProvider
         return BedrockProvider()
-    from recruitment_ai.services.llm.ollama_provider import OllamaProvider
-    return OllamaProvider()
+    if provider == "ollama":
+        from recruitment_ai.services.llm.ollama_provider import OllamaProvider
+        return OllamaProvider()
+    raise ValueError(
+        f"Invalid LLM_PROVIDER '{settings.LLM_PROVIDER}'. Expected 'ollama' or 'bedrock'."
+    )

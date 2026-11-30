@@ -2,11 +2,11 @@
 Pipeline: BrainState.request → LLM → JSON Validator → BrainResult
 """
 import re
-import json
 import time
 from recruitment_ai.brains.base import Brain, BrainState, BrainResult
 from recruitment_ai.llm import llm_service
 from recruitment_ai.validators.json_validator import validate_json_strict
+from recruitment_ai.utils.job_post_evidence import apply_job_evidence
 from recruitment_ai.prompts import get_prompt, get_system_prompt
 
 SKILL_KEYWORDS = [
@@ -124,9 +124,11 @@ class JobParserBrain(Brain):
                 prompt=prompt,
                 system=system,
                 temperature=0.1,
-                max_tokens=1024,
+                max_tokens=1800,
             )
-            parsed = validate_json_strict(result, "object") or {}
+            parsed = validate_json_strict(result, "object")
+            if not isinstance(parsed, dict) or not parsed:
+                raise ValueError("Model did not return a structured job description")
             parsed = self._normalize(parsed, content)
             return BrainResult(
                 response=parsed,
@@ -135,7 +137,7 @@ class JobParserBrain(Brain):
             )
         except Exception as e:
             return BrainResult(
-                response=self._fallback_parse(content),
+                response=self._normalize(self._fallback_parse(content), content),
                 metadata={"parser": "fallback", "fallback_reason": str(e)},
                 execution_time=time.perf_counter() - start,
             )
@@ -184,7 +186,7 @@ class JobParserBrain(Brain):
         if "/" in loc:
             parsed["location"] = loc.split("/")[0].strip().split(",")[0].strip()
 
-        return parsed
+        return apply_job_evidence(parsed, content)
 
     def _sanitize_title(self, title: str, content: str) -> str:
         """Reject sentence/responsibility-like titles; fall back to the JD's first meaningful line."""
@@ -216,8 +218,7 @@ class JobParserBrain(Brain):
         return ""
 
     def _fallback_parse(self, content: str) -> dict:
-        lines = content.split("\n")
-        skills = [kw for kw in SKILL_KEYWORDS if re.search(rf"\b{kw}\b", content, re.IGNORECASE)]
+        skills = [kw for kw in SKILL_KEYWORDS if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", content, re.IGNORECASE)]
         currency = "USD"
         if re.search(r"[₹]|INR|lakh|LPA", content, re.IGNORECASE):
             currency = "INR"

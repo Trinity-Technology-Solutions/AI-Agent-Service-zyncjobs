@@ -599,14 +599,14 @@ FIELD RULES — follow EXACTLY:
 - "location": City/region only (e.g. "Chennai", "Dubai", "Remote"). If multiple locations are listed (e.g. "Chennai, India / Pan India"), return only the FIRST city (e.g. "Chennai"). Never a skill or company name. Return "" if not found.
 - "jobType": Array from: ["Full-time"], ["Part-time"], ["Contract"], ["Internship"]. Default ["Full-time"].
 - "workSetting": Exactly one of: Remote, Hybrid, On-site.
-- "mustHaveSkills": Array of REQUIRED/MANDATORY skills. Look for sections labeled "Must Have", "Required Skills", "Mandatory Skills", "Key Skills", "Technical Skills", "Core Skills", or skills under "Requirements"/"Qualifications". For non-tech roles (HSE, HR, Finance, Healthcare) extract domain skills like "NEBOSH", "Risk Assessment", "OSHA", "Fire Safety".
+- "mustHaveSkills": Array of REQUIRED/MANDATORY skills. Look for sections labeled "Must Have", "Required Skills", "Mandatory Skills", "Key Skills", "Technical Skills", "Core Skills", or skills under "Requirements"/"Qualifications". Return short skill names only. Keep eligibility statements, degrees, work authorization, and years of experience out of skills. For non-tech roles (HSE, HR, Finance, Healthcare) extract domain skills like "NEBOSH", "Risk Assessment", "OSHA", "Fire Safety".
 - "goodToHaveSkills": Array of OPTIONAL/PREFERRED/NICE-TO-HAVE skills. If no such section exists, return [].
 - "experienceRange": MUST be "X-Y years" or "X+ years" using digits only (e.g. "3-5 years", "5+ years"). Convert "3 to 5 years", "3-5 Years", "minimum 5 years" into this format. CRITICAL: If the JD lists multiple experience tiers (e.g. P3: 5-8 years, P4: 8-12 years), extract the OVERALL range spanning all tiers (e.g. "5-12 years"). NEVER return a number like 20 — only extract what is explicitly stated in the JD.
 - "experienceLevel": One of: Entry, Mid, Senior, Lead.
-- "salaryMin": 0 always. "salaryMax": 0 always.
+- Salary is read from the source text by the application. Leave "salaryMin" and "salaryMax" at 0.
 - "currency": INR default; USD/AED/OMR if the text indicates.
 - "jobCategory": Pick the BEST match from: Information Technology, Software Development, Data Science & Analytics, Sales & Marketing, Finance & Accounting, Human Resources, Operations, Customer Service, Healthcare, Engineering, Education, Legal, Manufacturing, Retail, Construction, Hospitality & Tourism, Media & Communications, Logistics & Supply Chain, Real Estate, Oil & Gas, Telecommunications, Banking & Insurance, Other. Use "Oil & Gas" for HSE/drilling/offshore/petroleum roles. Use "Construction" for civil/structural/site roles. Use "Manufacturing" for mechanical/electrical/production roles. Use "Healthcare" for nursing/medical/clinical roles. Never default to "Information Technology" for non-tech jobs.
-- "description": The full job description text as-is.
+- "description": Return an empty string. The application preserves the full source.
 - "responsibilities": Array of up to 8 responsibility bullets (the duties — these may start with verbs like Design/Develop/Test/Maintain).
 - "requirements": Array of up to 8 requirement bullets.
 - "educationLevel": Degree required, e.g. "Bachelor's Degree". Return "" if not mentioned.

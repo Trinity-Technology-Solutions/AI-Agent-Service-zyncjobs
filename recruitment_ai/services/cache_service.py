@@ -15,7 +15,6 @@ INTENT_TTL: dict[str, int] = {
     "SKILL_ASSESSMENT": 3600,   # 1 hour — questions don't change often
     "CAREER_ADVICE": 1800,      # 30 min
     "JD_GENERATOR": 1800,       # 30 min
-    "JOB_PARSER": 900,          # 15 min
     "ATS_SCORE": 900,
     "JOB_MATCH": 600,
     "RESUME_PARSER": 600,
@@ -56,8 +55,8 @@ class CacheService:
         digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
         return f"zyncjobs:ai:{intent.lower()}:{digest}"
 
-    # Intents that must never be cached — result depends on file content, not query text
-    _NO_CACHE_INTENTS = {"RESUME_PARSER"}
+    # These parsers depend on uploaded text that is separate from the query key.
+    _NO_CACHE_INTENTS = {"RESUME_PARSER", "JOB_PARSER"}
 
     async def get(self, intent: str, query: str) -> Optional[dict]:
         """Return cached result or None."""

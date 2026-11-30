@@ -15,7 +15,7 @@ INTENT_REQUIRED_FIELDS = {
     "RESUME_PARSER": ["personal_info", "skills", "experience"],
     "ATS_SCORE": ["ats_score", "keyword_match", "suggestions"],
     "JOB_MATCH": ["match_score", "skill_match", "recommendation"],
-    "JOB_PARSER": ["title", "skills", "description"],
+    "JOB_PARSER": ["jobTitle", "mustHaveSkills", "description"],
     "JD_GENERATOR": ["title", "responsibilities", "requirements"],
     "CAREER_ADVICE": ["career_path", "skill_gaps", "advice"],
     "SKILL_ASSESSMENT": ["questions"],

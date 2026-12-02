@@ -16,8 +16,10 @@ async def store_memory_node(state: BrainState) -> BrainState:
     intent = state.intent or ""
     is_cache_hit = state.metadata.get("cache_hit", False)
 
-    # Cache successful non-cached results
-    if result and query and intent and not state.error and not is_cache_hit:
+    # Cache successful, complete, non-cached results
+    is_truncated = bool(state.metadata.get("truncated") or (isinstance(result, dict) and result.get("truncated")))
+    is_incomplete = bool(state.metadata.get("fallback") or state.metadata.get("incomplete") or (isinstance(result, dict) and result.get("incomplete")))
+    if result and query and intent and not state.error and not is_cache_hit and not is_truncated and not is_incomplete:
         await cache_service.set(intent, query, result)
 
     # Memory: conversational intents with a session only

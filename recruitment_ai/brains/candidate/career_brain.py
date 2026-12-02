@@ -4,10 +4,19 @@ All context pre-loaded by Context Manager into BrainState.
 import re
 import json
 import time
+import logging
 from recruitment_ai.brains.base import Brain, BrainState, BrainResult
+from recruitment_ai.config.settings import settings
 from recruitment_ai.llm import llm_service
 from recruitment_ai.validators.json_validator import validate_json_strict
 from recruitment_ai.prompts import get_prompt, get_system_prompt
+from recruitment_ai.brains.candidate.career_switch_intent import (
+    ensure_clarification_response,
+    extract_user_question,
+    resolve_career_switch_state,
+)
+
+logger = logging.getLogger(__name__)
 
 CAREER_SYSTEM = get_system_prompt("career")
 CAREER_CHAT_SYSTEM_TPL = get_prompt("career_chat_system", user_context="{user_context}")
@@ -42,7 +51,7 @@ class CareerBrain(Brain):
         else:
             return await self._chat_advice(state, query, start)
 
-    def _build_user_context(self, state: BrainState) -> str:
+    def _build_user_context(self, state: BrainState, include_target_role: bool = True) -> str:
         parts = []
         resume = state.context_data.resume
         prefs = state.context_data.user_preferences
@@ -58,9 +67,10 @@ class CareerBrain(Brain):
             parts.append(f"Current Role: {current_role}")
 
         # Target role
-        target_role = prefs.get("target_role") or prefs.get("careerGoal")
-        if target_role:
-            parts.append(f"Target Role: {target_role}")
+        if include_target_role:
+            target_role = prefs.get("confirmed_target_role") or prefs.get("target_role") or prefs.get("careerGoal")
+            if target_role:
+                parts.append(f"Target Role: {target_role}")
 
         # Skills — merge resume.skills + prefs skills
         skills = resume.skills or []
@@ -93,16 +103,18 @@ class CareerBrain(Brain):
         return "\n".join(parts) if parts else "No profile data available."
 
     async def _chat_advice(self, state: BrainState, query: str, start: float) -> BrainResult:
-        clean_query = re.sub(r'^(career advice|mentor):\s*', '', query, flags=re.IGNORECASE).strip()
+        clean_query = extract_user_question(query)
         prefs = state.context_data.user_preferences
         history = prefs.get("history", [])
         history_text = ""
-        for turn in history[-4:]:
+        for turn in history[-6:]:
             history_text += f"{turn.get('role', 'user')}: {turn.get('content', '')}\n"
 
+        resolution = resolve_career_switch_state(clean_query, history=history, prefs=prefs)
         system_override = prefs.get("systemPrompt")
         resume_text = prefs.get("resume_text", "")
-        user_context = self._build_user_context(state)
+        include_profile_target = resolution.status == "not_applicable"
+        user_context = self._build_user_context(state, include_target_role=include_profile_target)
 
         # Build system — always inject resume_text into system so LLM treats it as ground truth
         if system_override:
@@ -116,6 +128,34 @@ class CareerBrain(Brain):
         if resume_text:
             system += f"\n\nUPLOADED RESUME (use ONLY these skills and details in your response):\n{resume_text}"
 
+        # Enforce explicit target-role intent handling for Career Switch
+        is_clarification = resolution.status in ("needs_clarification", "ambiguous")
+        if is_clarification:
+            ambiguous_note = (
+                f"The user mentioned multiple possible directions ({', '.join(resolution.ambiguous_options)}). Ask them to choose one."
+                if resolution.ambiguous_options
+                else "The user has NOT specified a target career or role."
+            )
+            system = (
+                "You are ZyncJobs AI Career Mentor.\n"
+                f"{ambiguous_note}\n"
+                "STRICT CLARIFICATION RULES:\n"
+                "1. Do NOT assume, invent, or select a target role as the user's intended career.\n"
+                "2. Do NOT generate a career switch plan, roadmap, phases, or timelines yet.\n"
+                "3. Ask a clear clarification question asking which specific target role they want to switch to.\n"
+                "4. You may briefly list 2-3 relevant career options based on their profile skills ONLY as choices for them to pick from.\n"
+                f"\nCandidate Profile:\n{user_context}"
+            )
+            if resume_text:
+                system += f"\n\nUPLOADED RESUME:\n{resume_text}"
+        elif resolution.status == "confirmed" and resolution.target_role:
+            system += (
+                f"\n\nConfirmed Target Role: {resolution.target_role}\n"
+                f"STRICT TARGET ROLE RULE: The user's confirmed target role is \"{resolution.target_role}\". "
+                "Base your entire response and career switch plan on this exact target role. "
+                "Do NOT substitute or switch to a different target role."
+            )
+
         # User prompt: just history + question
         parts = []
         if history_text:
@@ -123,18 +163,108 @@ class CareerBrain(Brain):
         parts.append(clean_query)
         prompt = "\n\n".join(parts)
         try:
-            reply = await llm_service.generate(
-                brain_name="career_advice", prompt=prompt, system=system,
-                temperature=0.4, max_tokens=600,
+            gen_result = await llm_service.generate_with_metadata(
+                brain_name="career_advice",
+                prompt=prompt,
+                system=system,
+                temperature=0.0 if is_clarification else 0.4,
+                max_tokens=500 if is_clarification else settings.CAREER_ADVICE_MAX_TOKENS,
             )
-            reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
+            reply = re.sub(r"<think>.*?</think>", "", gen_result.text, flags=re.DOTALL).strip()
+
+            if is_clarification:
+                skills_list = list(dict.fromkeys(
+                    (state.context_data.resume.skills or [])
+                    + (prefs.get("skills", []) if isinstance(prefs.get("skills"), list) else [])
+                ))
+                reply = ensure_clarification_response(
+                    reply,
+                    status=resolution.status,
+                    current_role=str(prefs.get("current_role") or prefs.get("jobTitle") or ""),
+                    skills=skills_list,
+                    ambiguous_options=resolution.ambiguous_options,
+                )
+
+            if not reply:
+                return BrainResult(
+                    success=False,
+                    error="Empty response from AI provider",
+                    response={
+                        "reply": "I'm having trouble right now. Please try again in a moment.",
+                        "intent": "CAREER_ADVICE",
+                        "target_role": resolution.target_role,
+                        "target_role_status": resolution.status,
+                        "needs_clarification": is_clarification,
+                        "incomplete": True,
+                    },
+                    metadata={
+                        "finish_reason": gen_result.finish_reason,
+                        "truncated": True,
+                        "incomplete": True,
+                        "target_role": resolution.target_role,
+                        "target_role_status": resolution.status,
+                        "needs_clarification": is_clarification,
+                    },
+                )
             return BrainResult(
-                response={"reply": reply, "intent": "CAREER_ADVICE"},
+                response={
+                    "reply": reply,
+                    "intent": "CAREER_ADVICE",
+                    "target_role": resolution.target_role,
+                    "target_role_status": resolution.status,
+                    "needs_clarification": is_clarification,
+                    "finish_reason": gen_result.finish_reason,
+                    "truncated": gen_result.truncated,
+                },
+                metadata={
+                    "finish_reason": gen_result.finish_reason,
+                    "truncated": gen_result.truncated,
+                    "provider": gen_result.provider,
+                    "model": gen_result.model,
+                    "target_role": resolution.target_role,
+                    "target_role_status": resolution.status,
+                    "needs_clarification": is_clarification,
+                },
                 execution_time=time.perf_counter() - start,
             )
-        except Exception:
+        except Exception as e:
+            logger.error("CareerBrain._chat_advice failed | error=%s", e, exc_info=True)
+            if is_clarification:
+                skills_list = list(dict.fromkeys(
+                    (state.context_data.resume.skills or [])
+                    + (prefs.get("skills", []) if isinstance(prefs.get("skills"), list) else [])
+                ))
+                clarification = ensure_clarification_response(
+                    "",
+                    status=resolution.status,
+                    current_role=str(prefs.get("current_role") or prefs.get("jobTitle") or ""),
+                    skills=skills_list,
+                    ambiguous_options=resolution.ambiguous_options,
+                )
+                return BrainResult(
+                    response={
+                        "reply": clarification,
+                        "intent": "CAREER_ADVICE",
+                        "target_role": None,
+                        "target_role_status": resolution.status,
+                        "needs_clarification": True,
+                    },
+                    metadata={
+                        "target_role": None,
+                        "target_role_status": resolution.status,
+                        "needs_clarification": True,
+                    },
+                    execution_time=time.perf_counter() - start,
+                )
             return BrainResult(
-                response={"reply": "I'm having trouble right now. Please try again in a moment.", "intent": "CAREER_ADVICE"},
+                success=False,
+                error=str(e),
+                response={
+                    "reply": "I'm having trouble right now. Please try again in a moment.",
+                    "intent": "CAREER_ADVICE",
+                    "incomplete": True,
+                },
+                metadata={"fallback": True, "incomplete": True},
             )
 
     async def _interview_chat(self, state: BrainState, query: str, start: float) -> BrainResult:
@@ -244,6 +374,8 @@ class CareerBrain(Brain):
                 temperature=0.3, max_tokens=2048,
             )
             parsed = validate_json_strict(result, "object") or {}
+            if not isinstance(parsed, dict):
+                parsed = {}
             return BrainResult(response=parsed, execution_time=time.perf_counter() - start)
         except Exception:
             return BrainResult(
@@ -264,6 +396,8 @@ class CareerBrain(Brain):
                 temperature=0.3, max_tokens=3000,
             )
             parsed = validate_json_strict(result, "object") or {}
+            if not isinstance(parsed, dict):
+                parsed = {}
             questions = parsed.get("questions", [])
             valid = [q for q in questions if (
                 q.get("question") and isinstance(q.get("options"), list)
@@ -299,6 +433,8 @@ class CareerBrain(Brain):
                 temperature=0.3, max_tokens=2048,
             )
             parsed = validate_json_strict(result, "object") or {}
+            if not isinstance(parsed, dict):
+                parsed = {}
             if not parsed:
                 raise ValueError("Empty result")
             return BrainResult(response=parsed, execution_time=time.perf_counter() - start)
@@ -326,6 +462,8 @@ class CareerBrain(Brain):
                 temperature=0.3, max_tokens=2048,
             )
             parsed = validate_json_strict(result, "object") or {}
+            if not isinstance(parsed, dict):
+                parsed = {}
             if not parsed:
                 raise ValueError("Empty parse")
             return BrainResult(response=parsed, execution_time=time.perf_counter() - start)

@@ -1,8 +1,14 @@
 import os
+import json
+from pathlib import Path
 from functools import lru_cache
 from pydantic_settings import BaseSettings
-from pydantic import validator
-from typing import Optional
+from pydantic import Field, validator, field_validator
+from typing import Optional, Union
+
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_ENV_FILE = _PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
@@ -21,50 +27,101 @@ class Settings(BaseSettings):
     API_PORT: int = 8001
 
     # LLM Provider: "ollama" (dev) or "bedrock" (production)
-    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")
+    LLM_PROVIDER: str = "ollama"
+
+    @field_validator("LLM_PROVIDER", mode="before")
+    @classmethod
+    def validate_llm_provider(cls, v):
+        normalized = str(v or "").strip().lower()
+        if normalized not in ("ollama", "bedrock"):
+            raise ValueError(
+                f"Invalid LLM_PROVIDER {v!r}. Expected 'ollama' or 'bedrock'."
+            )
+        return normalized
+
+    # Output token limits for conversational brains (configurable via env / .env)
+    CAREER_ADVICE_MAX_TOKENS: int = 2048
+    CHAT_MAX_TOKENS: int = 2048
 
     # Ollama (development)
-    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    OLLAMA_TIMEOUT: int = int(os.getenv("OLLAMA_TIMEOUT", "120"))
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_TIMEOUT: int = 120
 
     # Amazon Bedrock (production)
-    AWS_REGION: str = os.getenv("AWS_REGION", "ap-south-1")
-    BEDROCK_MODEL: str = os.getenv("BEDROCK_MODEL", "anthropic.claude-3-5-sonnet-20241022-v2:0")
-    BEDROCK_EMBED_MODEL: str = os.getenv("BEDROCK_EMBED_MODEL", "amazon.titan-embed-text-v2:0")
-    # Production model map — matches architecture doc Brain-to-Model table.
-    # OllamaService reads this directly via settings.OLLAMA_MODELS.
-    # Keys must match brain_name strings passed to ollama_service.generate().
-    # Change values here to swap models without touching any brain code.
-    # Model map — override via OLLAMA_MODELS env var in production.
-    # Local dev defaults to qwen2.5:3b (only model currently pulled).
-    # Production: pull llama3.1:8b and qwen3:8b then set via env.
-    _DEFAULT_MODEL: str = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")
+    AWS_REGION: str = "ap-south-1"
+    BEDROCK_MODEL: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+    BEDROCK_EMBED_MODEL: str = "amazon.titan-embed-text-v2:0"
 
-    OLLAMA_MODELS: dict = {
-        # Candidate brains
-        "career_advice": os.getenv("MODEL_CAREER_ADVICE", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "skill_assessment": os.getenv("MODEL_SKILL_ASSESSMENT", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "interview_prep": os.getenv("MODEL_INTERVIEW_PREP", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "resume_builder": os.getenv("MODEL_RESUME_BUILDER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "resume_parser": os.getenv("MODEL_RESUME_PARSER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "ats_scanner": os.getenv("MODEL_ATS_SCANNER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "job_matching": os.getenv("MODEL_JOB_MATCHING", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Employer brains
-        "job_parser": os.getenv("MODEL_JOB_PARSER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "jd_generator": os.getenv("MODEL_JD_GENERATOR", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "recruiter": os.getenv("MODEL_RECRUITER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Chatbot
-        "chatbot": os.getenv("MODEL_CHATBOT", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Additional models from architecture doc
-        "mistral": os.getenv("MODEL_MISTRAL", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        "gemma": os.getenv("MODEL_GEMMA", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Resume edit brain (section-specific AI edits)
-        "resume_edit": os.getenv("MODEL_RESUME_EDIT", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Cover letter brain
-        "cover_letter": os.getenv("MODEL_COVER_LETTER", os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")),
-        # Embeddings
-        "embedding": "nomic-embed-text",
-    }
+    # Ollama model selection (resolved from OS env / .env, with documented default)
+    OLLAMA_DEFAULT_MODEL: str = "qwen2.5:3b"
+    MODEL_CAREER_ADVICE: Optional[str] = None
+    MODEL_SKILL_ASSESSMENT: Optional[str] = None
+    MODEL_INTERVIEW_PREP: Optional[str] = None
+    MODEL_RESUME_BUILDER: Optional[str] = None
+    MODEL_RESUME_PARSER: Optional[str] = None
+    MODEL_ATS_SCANNER: Optional[str] = None
+    MODEL_JOB_MATCHING: Optional[str] = None
+    MODEL_JOB_PARSER: Optional[str] = None
+    MODEL_JD_GENERATOR: Optional[str] = None
+    MODEL_RECRUITER: Optional[str] = None
+    MODEL_CHATBOT: Optional[str] = None
+    MODEL_MISTRAL: Optional[str] = None
+    MODEL_GEMMA: Optional[str] = None
+    MODEL_RESUME_EDIT: Optional[str] = None
+    MODEL_COVER_LETTER: Optional[str] = None
+
+    OLLAMA_MODELS: Union[dict, str] = Field(default_factory=dict)
+
+    @property
+    def _DEFAULT_MODEL(self) -> str:
+        return self.OLLAMA_DEFAULT_MODEL
+
+    @field_validator("OLLAMA_MODELS", mode="before")
+    @classmethod
+    def parse_ollama_models(cls, v):
+        if isinstance(v, dict):
+            return v
+        if isinstance(v, str) and v.strip().startswith("{"):
+            try:
+                parsed = json.loads(v)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        # Ollama sets OLLAMA_MODELS to a directory path on Windows (e.g. D:\Ollama\models);
+        # ignore non-JSON path values so model_post_init builds the brain-to-model map.
+        return {}
+
+    def model_post_init(self, __context) -> None:
+        default_model = self.OLLAMA_DEFAULT_MODEL
+        resolved = {
+            # Candidate brains
+            "career_advice": self.MODEL_CAREER_ADVICE or default_model,
+            "skill_assessment": self.MODEL_SKILL_ASSESSMENT or default_model,
+            "interview_prep": self.MODEL_INTERVIEW_PREP or default_model,
+            "resume_builder": self.MODEL_RESUME_BUILDER or default_model,
+            "resume_parser": self.MODEL_RESUME_PARSER or default_model,
+            "ats_scanner": self.MODEL_ATS_SCANNER or default_model,
+            "job_matching": self.MODEL_JOB_MATCHING or default_model,
+            # Employer brains
+            "job_parser": self.MODEL_JOB_PARSER or default_model,
+            "jd_generator": self.MODEL_JD_GENERATOR or default_model,
+            "recruiter": self.MODEL_RECRUITER or default_model,
+            # Chatbot
+            "chatbot": self.MODEL_CHATBOT or default_model,
+            # Additional models from architecture doc
+            "mistral": self.MODEL_MISTRAL or default_model,
+            "gemma": self.MODEL_GEMMA or default_model,
+            # Resume edit brain (section-specific AI edits)
+            "resume_edit": self.MODEL_RESUME_EDIT or default_model,
+            # Cover letter brain
+            "cover_letter": self.MODEL_COVER_LETTER or default_model,
+            # Embeddings
+            "embedding": "nomic-embed-text",
+        }
+        if isinstance(self.OLLAMA_MODELS, dict) and self.OLLAMA_MODELS:
+            resolved.update(self.OLLAMA_MODELS)
+        self.OLLAMA_MODELS = resolved
 
     POSTGRES_HOST: str = os.getenv("POSTGRES_HOST", "localhost")
     POSTGRES_PORT: int = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -151,7 +208,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost,http://localhost:80,https://zyncjobs.com,https://app.zyncjobs.com").split(",")
 
     class Config:
-        env_file = ".env"
+        env_file = str(_ENV_FILE)
         case_sensitive = True
         extra = "allow"
 

@@ -1,0 +1,22 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.env
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+
+# Runtime log files (never commit)
+*.log
+service.log
+service_err.log
+service_run.log
+
+# XGBoost model artifacts — committed so production servers can pull them without retraining
+# models/
+
+# IDE
+.vscode/

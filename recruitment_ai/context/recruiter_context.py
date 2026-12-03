@@ -18,6 +18,8 @@ class RecruiterContextLoader:
             return state
 
         prefs = state.context_data.user_preferences or {}
+        if prefs.get("jobs_context") or isinstance(prefs.get("recruiter_evidence"), dict):
+            return state
         profile = prefs.get("user_profile") or {}
         email = (state.user.email or "").strip()
         if not email:
